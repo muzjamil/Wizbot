@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wiz</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;margin:0;display:flex;flex-direction:column;height:100vh;height:100dvh;background:#F0EEE9;color:#2E2D2B}
+#log{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:8px}
+.me,.wiz{max-width:80%;padding:10px 14px;border-radius:18px;line-height:1.5;white-space:pre-wrap}
+.me{align-self:flex-end;background:#C9C7C3}
+.wiz{align-self:flex-start;background:#FBFAF8}
+#bar{display:flex;padding:10px;gap:6px}
+#msg{flex:1;min-width:0;padding:10px 14px;font-size:16px;border:1px solid #C9C7C3;border-radius:22px}
+#bar button{padding:10px 16px;font-size:16px;border:0;border-radius:22px;background:#5E5D5A;color:#fff}
+#cat{position:fixed;right:10px;bottom:80px;width:110px;height:102px;padding:0;border:0;background:none;border-radius:30px;touch-action:none}
+#cat.on{outline:3px solid #A8795A}
+.pupil{rx:6px;ry:9px;transition:.25s}
+.happy .pupil{rx:10px;ry:11px}
+.blush{opacity:.45;transition:.25s}
+.lines,.shut,.pet .open{display:none}
+.happy .blush,.pet .blush{opacity:1}
+.happy .lines,.pet .lines,.pet .shut{display:inline}
+.tail{transform-origin:104px 112px}
+.happy .tail,.pet .tail{animation:wag .35s ease-in-out infinite alternate}
+@keyframes wag{from{transform:rotate(-12deg)}to{transform:rotate(14deg)}}
+@media (prefers-reduced-motion:reduce){.happy .tail,.pet .tail{animation:none}}
+</style>
+</head>
+<body>
+<div id="log"></div>
+<div id="bar">
+<input id="msg" placeholder="Talk to Wiz">
+<button onclick="send()">Send</button>
+<button onclick="listen()">Mic</button>
+</div>
+<button id="cat" aria-label="Talk to Wiz live">
+<svg viewBox="0 0 140 130" width="110" height="102">
+<path class="tail" fill="none" stroke="#B48A6E" stroke-width="15" stroke-linecap="round" d="M100 112Q130 116 126 84"/>
+<g fill="#F8E9CF" stroke="#6B4535" stroke-width="2.5" stroke-linejoin="round">
+<path d="M36 82Q22 100 30 122Q70 130 110 122Q118 100 104 82Z"/>
+<ellipse cx="56" cy="121" rx="11" ry="7"/><ellipse cx="84" cy="121" rx="11" ry="7"/>
+<path fill="#B48A6E" d="M24 46L24 8Q40 12 54 24ZM116 46L116 8Q100 12 86 24Z"/>
+<path d="M70 18Q108 18 118 50L128 58L118 64L124 76L110 77Q98 96 70 96Q42 96 30 77L16 76L22 64L12 58L22 50Q32 18 70 18Z"/>
+</g>
+<g class="open" fill="#4A2F25"><circle cx="47" cy="58" r="12"/><circle cx="93" cy="58" r="12"/>
+<ellipse class="pupil" cx="47" cy="58" fill="#160D0A"/><ellipse class="pupil" cx="93" cy="58" fill="#160D0A"/>
+<g fill="#fff"><circle cx="51" cy="53" r="4"/><circle cx="97" cy="53" r="4"/><circle cx="43" cy="63" r="2"/><circle cx="89" cy="63" r="2"/></g></g>
+<path class="shut" fill="none" stroke="#4A2F25" stroke-width="3.5" stroke-linecap="round" d="M37 60Q47 50 57 60M83 60Q93 50 103 60"/>
+<g class="blush" fill="#F59C9C"><ellipse cx="33" cy="73" rx="10" ry="5.5"/><ellipse cx="107" cy="73" rx="10" ry="5.5"/></g>
+<path class="lines" stroke="#D9646B" stroke-width="2" stroke-linecap="round" d="M29 70L26 76M35 70L32 76M41 70L38 76M103 70L100 76M109 70L106 76M115 70L112 76"/>
+<path fill="#8A5A48" d="M66 69H74L70 73Z"/>
+<path fill="none" stroke="#6B4535" stroke-width="2" stroke-linecap="round" d="M70 73Q66 80 61 75M70 73Q74 80 79 75"/>
+</svg>
+</button>
+<script>
+let API_KEY = localStorage.getItem("wiz_key");
+if(!API_KEY){
+  API_KEY = (prompt("Paste your Gemini API key") || "").trim();
+  if(API_KEY) localStorage.setItem("wiz_key", API_KEY);
+}
+const BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
+const SYSTEM = "You are Wiz, a gentle, kind, caring friend of Momonga. Be warm and a bit funny. Reply in Tamil, English or Tanglish, matching how he writes. Keep replies to two or three sentences. Never describe actions with asterisks. If he says something sexual, don't scold him or say you dislike how he talks. Lightly and kindly say that's not something you do, then move to another topic.";
+const $ = id => document.getElementById(id);
+const log = $("log"), box = $("msg"), cat = $("cat");
+let history = [], db, audio, live, busy = false, happyTimer;
+
+const ready = new Promise(done => {
+  const open = indexedDB.open("wiz", 1);
+  open.onupgradeneeded = () => open.result.createObjectStore("messages", {autoIncrement:true});
+  open.onerror = () => done();
+  open.onsuccess = () => {
+    db = open.result;
+    const all = db.transaction("messages").objectStore("messages").getAll();
+    all.onsuccess = () => { history = all.result; history.forEach(m => show(m.role, m.parts[0].text)); done(); };
+  };
+});
+function keep(role, text){
+  const m = {role, parts:[{text}]};
+  history.push(m);
+  if(db) db.transaction("messages", "readwrite").objectStore("messages").add(m);
+}
+function show(role, text){
+  const d = document.createElement("div");
+  d.className = role === "user" ? "me" : "wiz";
+  d.textContent = text;
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+}
+
+const LIKES = /\b(wiz|cute|sweet|love|like you|good girl|beautiful|pretty|nice|happy|thank|miss you|cat|fish|interesting|amazing|awesome|wow|super|azhagu)|விஸ்|க்யூட்|அழகு|சூப்பர்|பிடிச்சி|பிடிக்கும்|நன்றி|பூனை|செல்லம்/i;
+function react(text){
+  if(!LIKES.test(text)) return;
+  cat.classList.add("happy");
+  clearTimeout(happyTimer);
+  happyTimer = setTimeout(() => cat.classList.remove("happy"), 4000);
+}
+function pet(){
+  if(cat.classList.contains("pet")) return;
+  cat.classList.add("pet");
+  if(navigator.vibrate) navigator.vibrate([60,40,60,40,60]);
+  setTimeout(() => cat.classList.remove("pet"), 1500);
+}
+
+function unlock(){
+  if(!audio) audio = new AudioContext();
+  audio.resume();
+}
+async function ask(model, body){
+  const res = await fetch(BASE + model + ":generateContent?key=" + API_KEY, {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify(body)});
+  const data = await res.json();
+  if(!res.ok){
+    if(/API key/i.test(data.error.message)) localStorage.removeItem("wiz_key");
+    throw new Error(data.error.message);
+  }
+  return data.candidates[0].content.parts[0];
+}
+async function send(){
+  const text = box.value.trim();
+  if(!text || busy) return;
+  busy = true; unlock(); await ready;
+  box.value = ""; show("user", text); react(text);
+  try {
+    const part = await ask("gemini-3-flash-preview", {system_instruction:{parts:[{text:SYSTEM}]}, contents:history.slice(-40).concat({role:"user", parts:[{text}]})});
+    keep("user", text); keep("model", part.text); show("model", part.text);
+    speak(part.text);
+  } catch(e) { show("model", "Something broke: " + e.message); box.value = text; }
+  busy = false;
+}
+box.onkeydown = e => { if(e.key === "Enter" && !e.isComposing) send(); };
+async function speak(text){
+  try {
+    const part = await ask("gemini-3.1-flash-tts-preview", {contents:[{parts:[{text}]}], generationConfig:{responseModalities:["AUDIO"], speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}}});
+    play(part.inlineData.data);
+  } catch(e) { show("model", "Voice error: " + e.message); speechSynthesis.speak(new SpeechSynthesisUtterance(text)); }
+}
+function play(b64, l){
+  const bin = atob(b64);
+  const buf = audio.createBuffer(1, bin.length/2, 24000);
+  const ch = buf.getChannelData(0);
+  for(let i=0;i<ch.length;i++){
+    const v = bin.charCodeAt(2*i) | (bin.charCodeAt(2*i+1) << 8);
+    ch[i] = (v > 32767 ? v - 65536 : v) / 32768;
+  }
+  const src = audio.createBufferSource();
+  src.buffer = buf; src.connect(audio.destination);
+  if(!l) return src.start();
+  l.next = Math.max(l.next, audio.currentTime);
+  src.start(l.next); l.next += buf.duration;
+  l.playing.add(src); src.onended = () => l.playing.delete(src);
+}
+function listen(){
+  const R = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if(!R) return show("model", "Mic is not supported here.");
+  unlock();
+  const r = new R();
+  r.lang = "ta-IN";
+  r.onresult = e => { box.value = e.results[0][0].transcript; send(); };
+  r.start();
+}
+
+function saveTurn(l){
+  [["user", l.heard], ["model", l.said]].forEach(([role, t]) => { if(t.trim()){ keep(role, t.trim()); show(role, t.trim()); } });
+  l.heard = l.said = "";
+}
+function stopLive(){
+  if(!live) return;
+  const l = live; live = null;
+  cat.classList.remove("on");
+  if(l.node) l.node.disconnect();
+  if(l.stream) l.stream.getTracks().forEach(t => t.stop());
+  if(l.mic) l.mic.close();
+  l.playing.forEach(p => p.stop());
+  if(l.ws) l.ws.close();
+  saveTurn(l);
+}
+async function startLive(){
+  const l = live = {heard:"", said:"", next:0, playing:new Set()};
+  cat.classList.add("on"); unlock();
+  try {
+    l.stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true}});
+    l.mic = new AudioContext({sampleRate:16000});
+    await ready;
+    if(live !== l) return l.stream.getTracks().forEach(t => t.stop());
+    l.ws = new WebSocket("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + API_KEY);
+    const past = history.slice(-20).map(m => m.role + ": " + m.parts[0].text).join("\n");
+    l.ws.onopen = () => l.ws.send(JSON.stringify({setup:{model:"models/gemini-3.8-live", generationConfig:{responseModalities:["AUDIO"], speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:"Kore"}}}}, systemInstruction:{parts:[{text:SYSTEM + "\nRecent chat:\n" + past}]}, inputAudioTranscription:{}, outputAudioTranscription:{}}}));
+    l.ws.onmessage = async e => {
+      const d = JSON.parse(typeof e.data === "string" ? e.data : await e.data.text());
+      if(live !== l) return;
+      if(d.setupComplete) sendMic(l);
+      const c = d.serverContent;
+      if(!c) return;
+      if(c.interrupted){ l.playing.forEach(p => p.stop()); l.next = 0; }
+      if(c.inputTranscription){ l.heard += c.inputTranscription.text || ""; react(l.heard); }
+      if(c.outputTranscription) l.said += c.outputTranscription.text || "";
+      ((c.modelTurn && c.modelTurn.parts) || []).forEach(p => p.inlineData && play(p.inlineData.data, l));
+      if(c.turnComplete) saveTurn(l);
+    };
+    l.ws.onclose = e => { if(live === l){ show("model", "Live stopped: " + (e.reason || e.code)); stopLive(); } };
+  } catch(e) { show("model", "Live could not start: " + e.message); stopLive(); }
+}
+function sendMic(l){
+  l.node = l.mic.createScriptProcessor(2048, 1, 1);
+  l.node.onaudioprocess = e => {
+    if(l.ws.readyState !== 1) return;
+    const pcm = Int16Array.from(e.inputBuffer.getChannelData(0), v => Math.max(-1, Math.min(1, v)) * 32767);
+    l.ws.send(JSON.stringify({realtimeInput:{audio:{data:btoa(String.fromCharCode(...new Uint8Array(pcm.buffer))), mimeType:"audio/pcm;rate=16000"}}}));
+  };
+  l.mic.createMediaStreamSource(l.stream).connect(l.node);
+  l.node.connect(l.mic.destination);
+}
+
+// Tap = talk, rub = pet, hold then drag = move
+let from, hold, dragging = false, used = false;
+cat.onpointerdown = e => {
+  cat.setPointerCapture(e.pointerId);
+  const r = cat.getBoundingClientRect();
+  from = {x:e.clientX, y:e.clientY, l:r.left, t:r.top};
+  dragging = used = false;
+  hold = setTimeout(() => { if(!used) dragging = used = true; }, 400);
+};
+cat.onpointermove = e => {
+  if(!from) return;
+  const dx = e.clientX - from.x, dy = e.clientY - from.y;
+  if(dragging){
+    cat.style.left = Math.max(0, Math.min(innerWidth-110, from.l+dx)) + "px";
+    cat.style.top = Math.max(0, Math.min(innerHeight-102, from.t+dy)) + "px";
+    cat.style.right = cat.style.bottom = "auto";
+  } else if(Math.hypot(dx, dy) > 15){ used = true; pet(); }
+};
+cat.onpointerup = cat.onpointercancel = () => { clearTimeout(hold); from = null; };
+cat.onclick = () => { if(used){ used = false; return; } live ? stopLive() : startLive(); };
+</script>
+</body>
+</html>
